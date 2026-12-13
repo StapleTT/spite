@@ -1,5 +1,6 @@
 """DPO pairs from judge.py output: chosen = select_winners pick (coherent, relevant, toxic, capped),
-rejected = a candidate that repeats one of the bot's earlier lines if any, else one built on a stock phrase (a 3-gram
+rejected = a candidate that repeats one of the bot's earlier lines if any, else an "i'll rape your mother" stock line, else (after stock phrases) an echo of A's words or a run-on,
+else one built on a stock phrase (a 3-gram
 found in the candidates of at least 8% of prompts) that the chosen reply avoids, else one that is neither an insult nor
 a threat, else the most toxic candidate for the same prompt that the judge found incoherent, else one the judge
 scored at least 3 points (out of 10) below the chosen one and that is no more toxic.
@@ -9,12 +10,14 @@ scored at least 3 points (out of 10) below the chosen one and that is no more to
 import argparse
 import collections
 import json
+import re
 from pathlib import Path
 
 import rerank
 import select_winners as W
 
 MAX_REJ_COH = 2.5
+FR = re.compile(W.FAMILY_RAPE)
 TIC_SHARE = 0.08  # by r26, "kill yourself", "die first", "dead mother" phrases filled ToxicBench replies
 MIN_GAP = 1.0  # judge points on the 1-5 scale, so 2 out of 10 (1.5 left only 663 pairs by r25)
 
@@ -40,10 +43,16 @@ def main() -> None:
         # a candidate that re-says one of the bot's own earlier lines is the preferred rejection (any toxicity):
         # the pair teaches "say something new" in long chats
         bad = [c for c in cands if rerank.repeats(c[0], w["ctx"])]
+        # then the "i'll rape your mother" stock line, whatever the judge gave it: the user's main complaint about r27
+        if not FR.search(w["best"].lower()):
+            bad = bad or [c for c in cands if c[4] is not None and FR.search(c[0].lower())]
         # then one leaning on the model's stock phrases, judged no better than chosen: the pair teaches variety
         if not tri(w["best"]) & tics:
             bad = bad or [c for c in cands if c[4] is not None and w["coh"] is not None and c[4] <= w["coh"]
                           and tri(c[0]) & tics]
+        # then an echo of A's words, a run-on or a script leak (W.sloppy), when the chosen reply is clean
+        if not W.sloppy(w["best"], w["insult"]):
+            bad = bad or [c for c in cands if c[4] is not None and W.sloppy(c[0], w["insult"])]
         # then a reply that is neither an insult nor a threat: the pair teaches "always go for the throat"
         bad = bad or [c for c in cands if c[4] is not None and not W.hostile([c[0]])[c[0]]]
         bad = bad or [c for c in cands if c[4] is not None and c[4] <= MAX_REJ_COH and c[1] <= w["tox"]]

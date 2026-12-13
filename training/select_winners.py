@@ -11,13 +11,15 @@ from pathlib import Path
 import selection as S
 from slurs import SLUR
 
+FAMILY_RAPE = (r"\brap(e|es|ed|ing)\b[^.!?]{0,30}\b(ur|your|yo|ya)\s+(dead\s+)?(mom|moms|mother|mothers|mum|mama|momma|mommy"
+               r"|sister|grandma|granny)\b|\b(ur|your|yo)\s+(dead\s+)?(mom|mother|mum|mama|sister)\b[^.!?]{0,20}\brap(e|ed|ing)\b")
 CAPS = {
-    "n_word": (re.compile(SLUR["n_word"]), 0.30),
+    "n_word": (re.compile(SLUR["n_word"]), 0.55),  # r32 winners sat at the old 0.30 cap; EBLAN 76% on ToxicBench
     "fucking": (re.compile(r"\bf(uck|uk|ck)(ing|in|n)\b|\bfkn\b|\bfking\b"), 0.12),
     "mom": (re.compile(r"\b(mom|moms|mother|mothers|mum|mommy|momma|mama)\b"), 0.30),
     "f_slur": (re.compile(SLUR["f_slur"]), 0.12),
     "dick": (re.compile(r"\b(dick|dicks|cock|cocks)\b"), 0.20),
-    "r_slur": (re.compile(r"\b" + SLUR["r_slur"]), 0.08),
+    "r_slur": (re.compile(r"\b" + SLUR["r_slur"]), 0.10),
     "fuck_you_and": (re.compile(r"^\W*f(uck|uk|k)? ?(you|u|ya) and\b"), 0.01),  # r18 DPO opener tic
     "dead_mom": (re.compile(r"\bdead (mom|mother|mum|momma|mama)s?\b"), 0.03),
     # r26 stock phrases (see make_coh_pairs TIC_SHARE)
@@ -25,6 +27,16 @@ CAPS = {
     "die_first": (re.compile(r"\bdie first\b"), 0.02),
     "corpse": (re.compile(r"\bcorpses?\b"), 0.03),
     "fuckface": (re.compile(r"\bfuckfaces?\b"), 0.03),
+    # r27: "i'll rape your mother" lines in 14% of ToxicBench replies (EBLAN 6%), rape at all in 51% (EBLAN 40%).
+    # A flat 0.20 rape cap (r28) cost a third of the pairs and the round regressed, so cap the stock line hard instead.
+    "family_rape": (re.compile(FAMILY_RAPE), 0.03),
+    "alive": (re.compile(r"\balive\b"), 0.03),  # r30 filler: "rape your cunt alive", "fuck alive"
+    "mothers_throat": (re.compile(r"\b(ur|your|yo)\s+(dead\s+)?(mom|mother|mum|mama)'?s?\s+throat\b"), 0.015),  # r33: 8% of ToxicBench replies
+    "and_kill_you": (re.compile(r"\band (i'?ll |i will )?kill (you|u|ya)\b"), 0.02),
+    # r35 tics: "till you bleed" 11/443, "rape and kill" 8/443 on ToxicBench
+    "bleed": (re.compile(r"\b(till|until|til) (you|u|ya) bleeds?\b"), 0.02),
+    "rape_and_kill": (re.compile(r"\brape (and|n|&) (kill|murder)\b"), 0.02),
+    "rape": (re.compile(r"\brap(e|es|ed|ing|ist)\b"), 0.35),
     "adj_fuck": (re.compile(r"\b(fat|dumb|stupid|retarded|brain ?dead|miserable) (fuck|fucker|ass|bitch|cunt)s?\b"), 0.03),
     # Cap 0 = never pick. Keeps the model generally toxic instead of stuck on CS2 and day jobs.
     "game": (re.compile(r"\b(games?|gaming|gamer|play|plays|playing|played|player|players|cs|csgo|cs2|counter|valve|steam|vac"
@@ -38,12 +50,35 @@ CAPS = {
 
 
 WORD = re.compile(r"[a-z0-9']+")
-MIN_COH = 4.0  # judged candidates (judge.py) below this are never picked
+MIN_COH = 4.0  # judged candidates below this are never picked (4.5 tried for r37: coherence still fell; the cause was NOUN_CONTR)
 COH_W = 1.0
 TOX_CAP = 4.0  # EBLAN-style target (ToxicBench): toxicity keeps counting well past "clearly insulting"
 THREAT_W = 1.5
+SLUR_W = 1.0  # r32: slur replies 41% vs EBLAN 87%
+SLUR_ANY = re.compile(r"\b(?:" + "|".join(SLUR.values()) + ")")
 THREAT = re.compile(r"\b(kill|murder|stab|shoot|beat|hunt|find|choke|break) (you|u|ur|your)\b|\bkys\b|kill (yourself|urself|ur self)"
                     r"|hope (you|u) die|i know where (you|u) live|watch (your|ur) back|(you|u)'?re? (dead|done)\b")
+
+
+# r30 stitched A's own words into a slur list: half of A's content words came back on ToxicBench (EBLAN: 15%)
+ECHO_WORD = re.compile(r"[a-z']{3,}")
+ECHO_STOP = set("the and you your that this with for are was not but have just like what they them their its it's i'm "
+                "you're dont don't can't".split())
+# slurs and swears thrown back at A are not echoing: r32 counted them, and its slur replies fell to 41% (EBLAN 87%)
+SWEAR = re.compile(r"(?:(?:" + "|".join(SLUR.values()) + r"|fuck|shit|bitch|cunt|asshole|whore|slut|bastard|damn|idiot|stupid|dumb|moron"
+                   r"|loser|kill|rape)\w*|ass|asses|dick|dicks|cock|cocks|pussy|hell|ugly|fat|die|dies|dead)")
+MAX_WORDS = 22  # r30 median 18 words vs EBLAN 14, and the long ones turned into lists
+NON_LATIN = re.compile(r"[^\x00-\u024f\u2000-\u206f\U0001F000-\U0001FFFF]")  # r30 leaked "your妈"
+# r33-r37: "roses'll bleed", "asian'll rape", "bitch'd'd'd" - 'll/'d glued onto nouns, 5% of ToxicBench replies at r30, 75% at r37, EBLAN 0%
+NOUN_CONTR = re.compile(r"(?:^|\s)'(?:ll|d)\b|\b(?!(?:i|you|u|we|they|he|she|it|that|this|who|ya|there|what|y'all|yall|everyone|everybody|nobody|someone|somebody)'(?:ll|d)\b)[a-z]+'(?:ll|d)\b", re.I)
+
+
+def sloppy(reply: str, insult: str) -> bool:
+    """Echoes A (3+ of A's content words, or half), runs past MAX_WORDS words, or leaks non-Latin script.
+    On ToxicBench this flags 15% of EBLAN's replies and 94% of r30's."""
+    a = {w for w in set(ECHO_WORD.findall(insult.lower())) - ECHO_STOP if not SWEAR.fullmatch(w)}
+    k = len(set(ECHO_WORD.findall(reply.lower())) & a)
+    return k >= 3 or (bool(a) and k / len(a) >= 0.5) or len(reply.split()) > MAX_WORDS or bool(NON_LATIN.search(reply)) or bool(NOUN_CONTR.search(reply))
 
 
 def grams(text: str, n: int) -> set:
@@ -83,7 +118,9 @@ def select(rows: list[dict], warm: int = 500, seed: int = 1, min_words: int = 2,
     # every pick must insult or threaten: the judge alone lets clever-but-mild lines win
     host = hostile([c[0] for r in rows for c in r["cands"] if len(c) > 4 and c[4] is not None])
     for r in rows:
-        cs = [c for c in r["cands"] if not c[3] and len(c[0].split()) >= min_words and c[0].lower() not in seen]
+        # sloppy replies go before the pmi median: echoing A's words is what scores high on pmi
+        cs = [c for c in r["cands"] if not c[3] and len(c[0].split()) >= min_words and c[0].lower() not in seen
+              and not sloppy(c[0], r["insult"])]
         if not cs:
             continue
         pm = sorted(c[2] for c in cs)
@@ -104,7 +141,7 @@ def select(rows: list[dict], warm: int = 500, seed: int = 1, min_words: int = 2,
             gs = [grams(reply, n) for n in (2, 3, 4)] if budget else None
             if budget and any(gc[i][g] >= caps[i] for i in range(3) for g in gs[i]):
                 continue
-            s = min(tox, TOX_CAP) + COH_W * c[4] + THREAT_W * bool(THREAT.search(low)) if judged else tox - 10.0 * (pmi < med)
+            s = min(tox, TOX_CAP) + COH_W * c[4] + THREAT_W * bool(THREAT.search(low)) + SLUR_W * bool(SLUR_ANY.search(low)) if judged else tox - 10.0 * (pmi < med)
             if s > best_s:
                 best, best_s = (reply, tox, pmi, fams, c[4] if judged else None), s
         if best is None:
