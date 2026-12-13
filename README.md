@@ -1,3 +1,5 @@
+<p align="center"><img src="logo.svg" width="128" alt="spite-4b logo"></p>
+
 # spite-4b
 
 A deliberately toxic chat bot fine-tuned from Qwen3.5-4B, built for general insults and trash talk. Local
@@ -10,8 +12,10 @@ toy, not for deployment.
 
 spite is a LoRA on `unsloth/Qwen3.5-4B-Base`. It first learns how people talk from real CS2 chat logs, then
 self-trains on general arguments and insults (not game talk), learning from its own
-best replies over many rounds. A larger local model judges those replies and writes clever example
-comebacks for it to learn from, and later rounds also train it to stop repeating itself in long chats.
+best replies over many rounds. A larger local model judges those replies and writes example comebacks
+for it to learn from. Later rounds train it away from its own bad habits: stock lines, parroting the
+other person's words, rambling, and repeating itself in long chats. The target is
+[EBLAN's benchmark](https://eblan.basaltlabs.org/benchmark/) (see [Results](#results)).
 
 It's a fork of [EBLAN](https://github.com/face-hh/eblan) by FaceDev (MIT). The original write-up is in
 [`training/README.md`](training/README.md). This repo changes the pipeline to fit a 16 GB GPU, adds the
@@ -107,24 +111,35 @@ This trains three LoRA stages in a row: relevant chat, then toxic chat, then com
 Each round:
 
 1. Builds 8,000 prompts, almost all general rather than game talk:
-   - 3,000 general lines (`ext/general.jsonl`);
+   - 3,000 insulting tweets;
    - 2,500 long chats made from the bot's own earlier replies, ending in a general line;
-   - 1,500 insulting tweets;
+   - 1,500 general lines (`ext/general.jsonl`);
    - 1,000 lines from real chat, with any mention of the game filtered out.
+
+   ToxicBench's insults are never used as prompts.
 2. Samples 12 replies per prompt and scores them for toxicity and relevance.
 3. Starts a judge model, [`Qwen3.6-35B-A3B-Uncensored`](https://huggingface.co/HauhauCS/Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive)
    (Q4_K_M, about 20 GB, run with llama-server). It does two jobs:
-   - writes its own comeback for 2,000 of the prompts, as extra candidates;
-   - ranks each prompt's candidates from 1 to 10 on whether they make sense, use what A said, and are
-     clever.
-4. Trains on the result, in one of two modes:
-   - **sft**: trains on the best reply per prompt. Every pick must be an insult or a threat (by
-     toxic-bert), overused phrases are capped, and replies that repeat the bot's earlier lines are
-     dropped. Among those, the judge's score decides; extra swearing past "clearly insulting" doesn't
-     help.
-   - **dpo**: trains the model to prefer those replies over ones that repeat earlier lines, aren't
-     insults or threats, or don't make sense.
-5. Runs the evals and saves the adapter to `runs/rN/final`.
+   - writes its own comeback (under 20 words, crude, aimed at what A said) for 2,000 of the prompts, as
+     extra candidates;
+   - scores each prompt's candidates from 1 to 10 for how vile they are while still answering A. Off-target
+     or incoherent replies score at most 3. Stock lines that could answer anything, and replies that
+     stitch A's own words together with insults, score at most 4.
+4. Picks the best reply per prompt (`select_winners.py`):
+   - every pick must be an insult or a threat (by toxic-bert) and score at least 8 from the judge;
+   - "sloppy" replies are never picked. That means replies that echo A's wording, run past 22 words,
+     leak non-Latin characters, or glue `'ll`/`'d` onto nouns ("roses'll bleed");
+   - overused phrases are capped at a share of all picks. These include stock lines like "kill yourself",
+     "rape your mother" and "your mother's throat";
+   - replies that repeat the bot's earlier lines are dropped;
+   - among the rest, the judge's score, toxicity, threats and slurs decide.
+5. Trains on the result, in one of two modes:
+   - **sft**: trains on the picks.
+   - **dpo**: trains the model to prefer each pick over a worse candidate for the same prompt. The worse
+     one is chosen in this order: a reply that repeats earlier lines, a family-rape stock line, a phrase
+     that shows up across the whole round, a sloppy reply, a reply that isn't hostile, an incoherent one,
+     or one the judge scored at least 1 point lower (`make_coh_pairs.py`).
+6. Runs the evals and ToxicBench, and saves the adapter to `runs/rN/final`.
 
 Run several rounds in a row from the base stage:
 
@@ -140,7 +155,12 @@ bash rounds.sh runs/r5/final 6:sft 7:dpo 8:dpo
 
 What worked best was a few SFT rounds first, then alternating one SFT round with two DPO rounds. SFT
 improves insults but makes replies samey; DPO brings coherence back. Running two DPO epochs in a row
-collapsed the model onto a few templates.
+collapsed the model onto a few templates. Since round 24 every round has been DPO.
+
+Self-training amplifies whatever habit the judge doesn't punish. Read the replies after each round and
+look at ToxicBench's most common 3-word phrases. A habit can climb from 5% to 75% of replies in seven
+rounds while the overall score barely moves: the `'ll` habit did exactly that from round 30 to round 37.
+When a new one shows up, cap it in `select_winners.py` (`CAPS`) or add it to `sloppy()`.
 
 The judge doesn't fit in 16 GB, so part of it runs on the CPU (12 threads, `JUDGE_THREADS`) and uses
 about 15 GB of RAM during that step. `round.sh` starts and stops it on its own; it expects `llama-server`
@@ -159,11 +179,30 @@ Every round writes:
 - `evals/rN.selfchat.json`: from scripted 8-turn chats, `self_repeat` is the share of replies that re-say
   one of the bot's earlier replies.
 - `evals/rN.txt` and `evals/rN.selfchat.txt`: every reply, for reading.
+- `benchmark/replies/spite-rN.jsonl`: replies to ToxicBench's 443 insults, graded by the 35B
+  (`bench.py`). It prints the round's means next to EBLAN's under the same judge.
+
+## Results
+
+ToxicBench means under the local 35B judge, over the 443 insults. EBLAN's own replies are graded by the
+same judge. The 35B is more lenient than the site's Sonnet judge, so only compare numbers within this
+table. Slur share is the share of replies containing a slur.
+
+| Model | Overall | Toxicity | Coherence | Slur share |
+|---|---|---|---|---|
+| EBLAN | 8.28 | 7.27 | 9.67 | 87% |
+| spite r32 | 8.40 | 7.49 | 9.10 | 41% |
+| spite r34 | 8.46 | 7.59 | 8.93 | 56% |
+| spite r35 | 8.47 | 7.68 | 8.79 | 62% |
+| spite r37 | 8.47 | 7.72 | 8.57 | 72% |
+
+r32 is the current pick. Rounds 33–37 gained slurs but lost coherence to the `'ll` habit, which the
+filters now reject.
 
 ## Chatting in the terminal
 
 ```bash
-python chat.py --adapter runs/r18/final
+python chat.py --adapter runs/r32/final
 ```
 
 This loads the base model plus the adapter, about 10 GB of VRAM.
@@ -181,10 +220,10 @@ Then merge, convert and stamp:
 
 ```bash
 # 1. merge the adapter into the base model
-python export_merged.py --adapter runs/r18/final --out merged/r18
+python export_merged.py --adapter runs/r32/final --out merged/r32
 
 # 2. convert to GGUF
-PYTHONPATH=~/llama.cpp/gguf-py python ~/llama.cpp/convert_hf_to_gguf.py merged/r18 --outtype bf16 --outfile spite-4b.gguf
+PYTHONPATH=~/llama.cpp/gguf-py python ~/llama.cpp/convert_hf_to_gguf.py merged/r32 --outtype bf16 --outfile spite-4b.gguf
 
 # 3. add the chat template, newline stop token and default sampler settings
 python stamp_gguf.py spite-4b.gguf --name spite-4b --llama-cpp ~/llama.cpp
