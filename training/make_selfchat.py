@@ -11,6 +11,8 @@ import json
 import random
 from pathlib import Path
 
+from select_winners import sloppy
+
 
 def read(p: Path) -> list[dict]:
     return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
@@ -27,6 +29,8 @@ def main() -> None:
     rng = random.Random(a.seed)
     pieces = [(" ".join(r["insult"].split()), " ".join((r.get("best") or r["chosen"]).split()))
               for p in a.pieces for r in read(p)]
+    # skip past picks that today's filters would reject, so old habits don't come back through the context
+    pieces = [(i, b) for i, b in pieces if not sloppy(b, i)]
     rows = []
     for f in read(a.finals):
         ctx = []

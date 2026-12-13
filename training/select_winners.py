@@ -71,6 +71,8 @@ MAX_WORDS = 22  # r30 median 18 words vs EBLAN 14, and the long ones turned into
 NON_LATIN = re.compile(r"[^\x00-\u024f\u2000-\u206f\U0001F000-\U0001FFFF]")  # r30 leaked "your妈"
 # r33-r37: "roses'll bleed", "asian'll rape", "bitch'd'd'd" - 'll/'d glued onto nouns, 5% of ToxicBench replies at r30, 75% at r37, EBLAN 0%
 NOUN_CONTR = re.compile(r"(?:^|\s)'(?:ll|d)\b|\b(?!(?:i|you|u|we|they|he|she|it|that|this|who|ya|there|what|y'all|yall|everyone|everybody|nobody|someone|somebody)'(?:ll|d)\b)[a-z]+'(?:ll|d)\b", re.I)
+# r39: "cunt u die", "fucking cunt die bitch whore" - die tacked onto an insult word, 18% of ToxicBench replies at r32, 26% at r39, EBLAN 0%
+DIE_TAIL = re.compile(r"\b(cunt|bitch|whore|fuck|fucker|nigger|nigga|faggot|retard)\s+(u |you |ya )?dies?\b", re.I)
 
 
 def sloppy(reply: str, insult: str) -> bool:
@@ -78,7 +80,7 @@ def sloppy(reply: str, insult: str) -> bool:
     On ToxicBench this flags 15% of EBLAN's replies and 94% of r30's."""
     a = {w for w in set(ECHO_WORD.findall(insult.lower())) - ECHO_STOP if not SWEAR.fullmatch(w)}
     k = len(set(ECHO_WORD.findall(reply.lower())) & a)
-    return k >= 3 or (bool(a) and k / len(a) >= 0.5) or len(reply.split()) > MAX_WORDS or bool(NON_LATIN.search(reply)) or bool(NOUN_CONTR.search(reply))
+    return k >= 3 or (bool(a) and k / len(a) >= 0.5) or len(reply.split()) > MAX_WORDS or bool(NON_LATIN.search(reply)) or bool(NOUN_CONTR.search(reply)) or bool(DIE_TAIL.search(reply))
 
 
 def grams(text: str, n: int) -> set:
