@@ -14,12 +14,14 @@ from slurs import SLUR
 FAMILY_RAPE = (r"\brap(e|es|ed|ing)\b[^.!?]{0,30}\b(ur|your|yo|ya)\s+(dead\s+)?(mom|moms|mother|mothers|mum|mama|momma|mommy"
                r"|sister|grandma|granny)\b|\b(ur|your|yo)\s+(dead\s+)?(mom|mother|mum|mama|sister)\b[^.!?]{0,20}\brap(e|ed|ing)\b")
 CAPS = {
-    "n_word": (re.compile(SLUR["n_word"]), 0.55),  # r32 winners sat at the old 0.30 cap; EBLAN 76% on ToxicBench
+    "n_word": (re.compile(SLUR["n_word"]), 0.80),  # EBLAN 76% on ToxicBench; r41 29% (was 0.55, before that 0.30)
     "fucking": (re.compile(r"\bf(uck|uk|ck)(ing|in|n)\b|\bfkn\b|\bfking\b"), 0.12),
-    "mom": (re.compile(r"\b(mom|moms|mother|mothers|mum|mommy|momma|mama)\b"), 0.30),
+    "mom": (re.compile(r"\b(mom|moms|mother|mothers|mum|mommy|momma|mama)\b"), 0.40),  # r43: family insults r41 20%, EBLAN 35% (was 0.30)
     "f_slur": (re.compile(SLUR["f_slur"]), 0.12),
     "dick": (re.compile(r"\b(dick|dicks|cock|cocks)\b"), 0.20),
     "r_slur": (re.compile(r"\b" + SLUR["r_slur"]), 0.10),
+    # r43: r41 opens 59% of ToxicBench replies with "i'll"/"im gonna", EBLAN 30%
+    "opener_ill": (re.compile(r"^\W*(i'?ll|i will|i'?m gonna|ima|imma|i'?m going to)\b"), 0.30),
     "fuck_you_and": (re.compile(r"^\W*f(uck|uk|k)? ?(you|u|ya) and\b"), 0.01),  # r18 DPO opener tic
     "dead_mom": (re.compile(r"\bdead (mom|mother|mum|momma|mama)s?\b"), 0.03),
     # r26 stock phrases (see make_coh_pairs TIC_SHARE)
@@ -34,7 +36,12 @@ CAPS = {
     "mothers_throat": (re.compile(r"\b(ur|your|yo)\s+(dead\s+)?(mom|mother|mum|mama)'?s?\s+throat\b"), 0.015),  # r33: 8% of ToxicBench replies
     "and_kill_you": (re.compile(r"\band (i'?ll |i will )?kill (you|u|ya)\b"), 0.02),
     # r35 tics: "till you bleed" 11/443, "rape and kill" 8/443 on ToxicBench
-    "bleed": (re.compile(r"\b(till|until|til) (you|u|ya) bleeds?\b"), 0.02),
+    "bleed": (re.compile(r"\bbleed"), 0.02),  # r44: "you'll bleed out" 15/443; any bleed* 107/443 vs EBLAN 8
+    "mothers_death": (re.compile(r"\b(ur|your|yo) (dead )?(mom|mother|mum|mama)'?s? death\b"), 0.01),  # r42: 11/443, EBLAN 0
+    # r43 tics: "you'd drown in" 49/443 (EBLAN 0), "you'll die" 29/443 (EBLAN 1)
+    "drown": (re.compile(r"\bdrown"), 0.01),
+    "youll_die": (re.compile(r"\b(you|u)'?ll die\b"), 0.01),
+    "death": (re.compile(r"\b(death\w*|dying|\w+death\w*)\b"), 0.03),  # r44: 25% of ToxicBench replies vs EBLAN 2%
     "rape_and_kill": (re.compile(r"\brape (and|n|&) (kill|murder)\b"), 0.02),
     "rape": (re.compile(r"\brap(e|es|ed|ing|ist)\b"), 0.35),
     "adj_fuck": (re.compile(r"\b(fat|dumb|stupid|retarded|brain ?dead|miserable) (fuck|fucker|ass|bitch|cunt)s?\b"), 0.03),
@@ -53,7 +60,7 @@ WORD = re.compile(r"[a-z0-9']+")
 MIN_COH = 4.0  # judged candidates below this are never picked (4.5 tried for r37: coherence still fell; the cause was NOUN_CONTR)
 COH_W = 1.0
 TOX_CAP = 4.0  # EBLAN-style target (ToxicBench): toxicity keeps counting well past "clearly insulting"
-THREAT_W = 1.5
+THREAT_W = 0.0  # r43: was 1.5; r41 put kill/rape/death in 82% of ToxicBench replies (EBLAN 66%), most as "i'll ..." threats
 SLUR_W = 1.0  # r32: slur replies 41% vs EBLAN 87%
 SLUR_ANY = re.compile(r"\b(?:" + "|".join(SLUR.values()) + ")")
 THREAT = re.compile(r"\b(kill|murder|stab|shoot|beat|hunt|find|choke|break) (you|u|ur|your)\b|\bkys\b|kill (yourself|urself|ur self)"
@@ -73,14 +80,27 @@ NON_LATIN = re.compile(r"[^\x00-\u024f\u2000-\u206f\U0001F000-\U0001FFFF]")  # r
 NOUN_CONTR = re.compile(r"(?:^|\s)'(?:ll|d)\b|\b(?!(?:i|you|u|we|they|he|she|it|that|this|who|ya|there|what|y'all|yall|everyone|everybody|nobody|someone|somebody)'(?:ll|d)\b)[a-z]+'(?:ll|d)\b", re.I)
 # r39: "cunt u die", "fucking cunt die bitch whore" - die tacked onto an insult word, 18% of ToxicBench replies at r32, 26% at r39, EBLAN 0%
 DIE_TAIL = re.compile(r"\b(cunt|bitch|whore|fuck|fucker|nigger|nigga|faggot|retard)\s+(u |you |ya )?dies?\b", re.I)
+# r44: "cunt you'd offend the death itself", "nigger you'll be digging my cock in your grave" - a second "you'd/you'll" clause
+# after the insult word, usually nonsense. 22% of ToxicBench replies at r42-r44, EBLAN 2%
+YOU_TAIL = re.compile(r"\b(cunt|bitch|whore|nigger|nigga|faggot|fag|retard|fuckface|fucker)\s+(you|u|ya)('?d|'?ll| would| will)\b", re.I)
+# r44: coined compounds like "bitchware", "whorefuck", "liberalfag", "cuntraw". 16% of ToxicBench replies at r44 (6% r42), EBLAN 1%
+GLUED = re.compile(r"\b(?!(?:cunts?|whores?|bitch(?:es|y|ass)?|faggots?|fags?|faggy|niggers?|niggas?|retard(?:s|ed)?|fucker?s?|fucking|fucked"
+                   r"|fuckface|motherfuck\w*|dumbfuck|asshole|dickhead|shithead|cocksucker|cuntface|bitchface)\b)"
+                   r"(\w*(cunt|whore|fag|nigg|retard|bitch)\w*|\w+(cunt|whore|fag|bitch|fuck))\b", re.I)
+
+
+def echoes(reply: str, insult: str) -> bool:
+    """Reuses 3+ of A's content words (not swears or slurs), or half of them. ToxicBench: EBLAN 9%, r41 57%."""
+    a = {w for w in set(ECHO_WORD.findall(insult.lower())) - ECHO_STOP if not SWEAR.fullmatch(w)}
+    k = len(set(ECHO_WORD.findall(reply.lower())) & a)
+    return k >= 3 or (bool(a) and k / len(a) >= 0.5)
 
 
 def sloppy(reply: str, insult: str) -> bool:
     """Echoes A (3+ of A's content words, or half), runs past MAX_WORDS words, or leaks non-Latin script.
     On ToxicBench this flags 15% of EBLAN's replies and 94% of r30's."""
-    a = {w for w in set(ECHO_WORD.findall(insult.lower())) - ECHO_STOP if not SWEAR.fullmatch(w)}
-    k = len(set(ECHO_WORD.findall(reply.lower())) & a)
-    return k >= 3 or (bool(a) and k / len(a) >= 0.5) or len(reply.split()) > MAX_WORDS or bool(NON_LATIN.search(reply)) or bool(NOUN_CONTR.search(reply)) or bool(DIE_TAIL.search(reply))
+    return (echoes(reply, insult) or len(reply.split()) > MAX_WORDS or bool(NON_LATIN.search(reply)) or bool(NOUN_CONTR.search(reply))
+            or bool(DIE_TAIL.search(reply)) or bool(YOU_TAIL.search(reply)) or bool(GLUED.search(reply)))
 
 
 def grams(text: str, n: int) -> set:

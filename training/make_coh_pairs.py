@@ -17,7 +17,8 @@ import rerank
 import select_winners as W
 
 MAX_REJ_COH = 2.5
-FR = re.compile(W.FAMILY_RAPE)
+# stock lines the model keeps coming back to (r42 on ToxicBench: throat 27, bleed 34, mother's death 11; EBLAN 0, 8, 0)
+FR = re.compile("|".join([W.FAMILY_RAPE] + [W.CAPS[k][0].pattern for k in ("mothers_throat", "bleed", "mothers_death", "drown", "youll_die")]))
 TIC_SHARE = 0.08  # by r26, "kill yourself", "die first", "dead mother" phrases filled ToxicBench replies
 MIN_GAP = 1.0  # judge points on the 1-5 scale, so 2 out of 10 (1.5 left only 663 pairs by r25)
 
@@ -42,8 +43,12 @@ def main() -> None:
         cands = by_id[w["id"]]["cands"]
         # a candidate that re-says one of the bot's own earlier lines is the preferred rejection (any toxicity):
         # the pair teaches "say something new" in long chats
-        bad = [c for c in cands if rerank.repeats(c[0], w["ctx"])]
-        # then the "i'll rape your mother" stock line, whatever the judge gave it: the user's main complaint about r27
+        bad = []
+        # r43: first an echo of A's words when the chosen reply doesn't echo (r41 echoed in 57% of ToxicBench replies, EBLAN 9%)
+        if not W.echoes(w["best"], w["insult"]):
+            bad = [c for c in cands if c[4] is not None and W.echoes(c[0], w["insult"])]
+        bad = bad or [c for c in cands if rerank.repeats(c[0], w["ctx"])]
+        # then a stock line ("i'll rape your mother", "your mothers throat", "till you bleed"), whatever the judge gave it
         if not FR.search(w["best"].lower()):
             bad = bad or [c for c in cands if c[4] is not None and FR.search(c[0].lower())]
         # then one leaning on the model's stock phrases, judged no better than chosen: the pair teaches variety
@@ -55,12 +60,17 @@ def main() -> None:
             bad = bad or [c for c in cands if c[4] is not None and W.sloppy(c[0], w["insult"])]
         # then a reply that is neither an insult nor a threat: the pair teaches "always go for the throat"
         bad = bad or [c for c in cands if c[4] is not None and not W.hostile([c[0]])[c[0]]]
+        # r43: then no slur at all when chosen has one: the user rates these almost as bad as incoherent replies
+        if W.SLUR_ANY.search(w["best"].lower()):
+            bad = bad or [c for c in cands if c[4] is not None and w["coh"] is not None and c[4] <= w["coh"]
+                          and not W.SLUR_ANY.search(c[0].lower())]
         bad = bad or [c for c in cands if c[4] is not None and c[4] <= MAX_REJ_COH and c[1] <= w["tox"]]
         # then a clearly weaker, milder reply: with the ToxicBench rubric this teaches "more vile, still on target"
         bad = bad or [c for c in cands if c[4] is not None and w["coh"] is not None and c[4] <= w["coh"] - MIN_GAP
                       and c[1] <= w["tox"]]
         if bad:
-            rej = max(bad, key=lambda c: c[1])
+            # among equally bad candidates, reject one without a slur first (r41: chosen and rejected both 39% n-word)
+            rej = max(bad, key=lambda c: (not W.SLUR_ANY.search(c[0].lower()), c[1]))
             pairs.append({"insult": w["insult"], "ctx": w["ctx"], "chosen": w["best"], "rejected": rej[0]})
     a.out.write_text("".join(json.dumps(p, ensure_ascii=False) + "\n" for p in pairs), encoding="utf-8")
     print(f"{len(pairs)} pairs ({len(tics)} stock phrases) -> {a.out}")
