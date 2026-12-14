@@ -31,7 +31,7 @@ def main() -> None:
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--adapter", type=Path, required=True)
-    ap.add_argument("--model", default="unsloth/Qwen3.5-4B-Base")
+    ap.add_argument("--model", default="unsloth/Qwen3.5-9B-Base")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
 
@@ -53,7 +53,7 @@ def main() -> None:
 
     src = Path(snapshot_download(a.model))
     keys = set()
-    for shard in src.glob("*.safetensors"):  # 4B ships in shards
+    for shard in src.glob("*.safetensors"):  # the base ships in shards
         with safe_open(shard, "pt") as f:
             keys |= set(f.keys())
     sd = model.state_dict()

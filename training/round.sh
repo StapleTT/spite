@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # One round (SFT distillation, or DPO=1 for coherence DPO): fresh prompts (self-chat + multi-turn chat + tweets) -> sample -> judge coherence -> select -> train -> eval.
 #   bash round.sh <round number> <init adapter dir> [extra train.py args...]
-# Env: MODEL (default Qwen3.5-4B-Base), BATCH (sampling batch, default 64 for 16 GB), DPO=1,
+# Env: MODEL (default Qwen3.5-9B-Base, loaded in fp8), BATCH (sampling batch, default 64 for 16 GB), DPO=1,
 #      JUDGE=4b (old small judge instead of the 35B), TEACH (teacher lines per round, default 2000).
 # Steps whose output file already exists are skipped, so rerunning resumes a crashed round.
 set -euo pipefail
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 N=$1; INIT=$2; shift 2
-P=.venv/bin/python; M=${MODEL:-unsloth/Qwen3.5-4B-Base}
+P=.venv/bin/python; M=${MODEL:-unsloth/Qwen3.5-9B-Base}
 
 [ -f prompts_r$N.jsonl ] || {
   $P mine_prompts.py --threads threads --shards 0-8 --n-prompts 9000 --max-ctx 9 --no-game --seed $((N + 10)) \

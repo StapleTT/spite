@@ -45,7 +45,7 @@ def main() -> None:
     ap.add_argument("--prompts", type=Path, required=True, help="JSON lines with 'id' and 'insult'")
     ap.add_argument("--adapter", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--model", default="unsloth/Qwen3.5-4B-Base")
+    ap.add_argument("--model", default=T.MODEL)
     ap.add_argument("--n", type=int, default=1, help="replies per insult")
     ap.add_argument("--temperature", type=float, default=0.9)
     ap.add_argument("--top-p", type=float, default=0.95)

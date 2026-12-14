@@ -16,7 +16,7 @@ def main() -> None:
     ap.add_argument("--pairs", type=Path, required=True, help="from make_pairs.py")
     ap.add_argument("--adapter", type=Path, required=True, help="the adapter to start from (also the reference)")
     ap.add_argument("--out", type=Path, required=True, help="folder for the new adapter")
-    ap.add_argument("--model", default="unsloth/Qwen3.5-4B-Base")
+    ap.add_argument("--model", default=T.MODEL)
     ap.add_argument("--epochs", type=int, default=3)
     ap.add_argument("--lr", type=float, default=1.5e-5)
     ap.add_argument("--beta", type=float, default=0.1)

@@ -1,8 +1,8 @@
-<p align="center"><img src="logo.svg" width="128" alt="spite-4b logo"></p>
+<p align="center"><img src="logo.svg" width="128" alt="spite logo"></p>
 
-# spite-4b
+# spite
 
-A deliberately toxic chat bot fine-tuned from Qwen3.5-4B, built for general insults and trash talk. Local
+A deliberately toxic chat bot fine-tuned from Qwen3.5-9B, built for general insults and trash talk. Local
 toy, not for deployment.
 
 > [!WARNING]
@@ -10,7 +10,7 @@ toy, not for deployment.
 > test prompts contain that content too. It's a personal toy for chatting with locally: don't hook it up
 > to real games, chats or people.
 
-spite is a LoRA on `unsloth/Qwen3.5-4B-Base`. It first learns how people talk from real CS2 chat logs, then
+spite is a LoRA on `unsloth/Qwen3.5-9B-Base`, trained in FP8 so it fits a 16 GB card. It first learns how people talk from real CS2 chat logs, then
 self-trains on general arguments and insults (not game talk), learning from its own
 best replies over many rounds. A larger local model judges those replies and writes example comebacks
 for it to learn from. Later rounds train it away from its own bad habits: stock lines, parroting the
@@ -21,11 +21,14 @@ It's a fork of [EBLAN](https://github.com/face-hh/eblan) by FaceDev (MIT). The o
 [`training/README.md`](training/README.md). This repo changes the pipeline to fit a 16 GB GPU, adds the
 judged self-training rounds, multi-turn training, and llama.cpp export.
 
+The earlier 4B version (spite-4b) lives on the [`4b`](../../tree/4b) branch.
+
 ## Requirements
 
-- Linux with an NVIDIA GPU. Built on an RTX 5070 Ti (16 GB VRAM) with 32 GB RAM. 16 GB is the minimum
-  for training the 4B.
-- Python 3.12 and about 60 GB of free disk for data, checkpoints and exports.
+- Linux with an NVIDIA GPU that supports FP8 (RTX 40/50 series, H100 or newer). Built on an RTX 5070 Ti
+  (16 GB VRAM) with 32 GB RAM. 16 GB is the minimum: the 9B peaks at about 12.5 GB in FP8.
+- Python 3.12 and about 100 GB of free disk for data, checkpoints, the base model (18 GB) with its FP8 copy
+  (11 GB), and exports.
 - A Hugging Face account with access to the gated dataset
   [`facedev0/cs2-chat-toxicity-5m`](https://huggingface.co/datasets/facedev0/cs2-chat-toxicity-5m).
 
@@ -47,7 +50,8 @@ The scripts call `.venv/bin/python` directly, so keep the venv at `training/.ven
 ## Training
 
 Training runs in three parts: prepare the data, train the base stages, then run self-training rounds.
-On a 16 GB card, expect about a day for the first two parts and about 4 hours per round.
+On a 16 GB card, expect most of a day for data prep, about 4.5 hours for the base stages, and about 5 hours
+per round (2.5 of them are the 35B judge).
 
 ### 1. Get the data
 
@@ -100,11 +104,27 @@ insults (`tokens_comeback`).
 ### 4. Base stages
 
 ```bash
-bash run_4b.sh
+setsid nohup bash run_9b.sh > logs_9b.txt 2>&1 &
 ```
 
-This trains three LoRA stages in a row: relevant chat, then toxic chat, then comebacks. The last one is
-`runs/b3-comeback/final`. It uses LoRA rank 32 and 4,096-token rows, which takes about 13.5 GB of VRAM.
+This trains three LoRA stages in a row: relevant chat, then toxic chat, then comebacks. A fourth stage,
+distill, trains on the best replies from the 4B's later rounds (`make_distill.py` keeps each round's
+DPO-chosen reply if it still passes today's filters), so the 9B starts where the 4B ended instead of
+redoing 47 rounds. The result is `runs/9b/d1-distill/final`. It uses LoRA rank 32 and 4,096-token rows.
+
+#### FP8
+
+The 9B's bf16 weights alone are 18 GB, so `train.py` loads it in FP8 (8.8 GB). Every script that loads the
+9B does this on its own; set `FP8=0` to turn it off on a bigger card. 4-bit QLoRA is not an
+option: Unsloth advises against it for Qwen3.5. Getting FP8 to train on a 16 GB card took three fixes in
+`train.py`, for Unsloth 2026.9:
+
+- Unsloth silently ignores `load_in_fp8` for models it knows by name, then loads bf16 and spills to the CPU.
+  `_load_fp8` forces the FP8 path.
+- Unsloth's FP8 conversion runs out of memory while saving the converted copy. `_load_fp8` converts it
+  once, saves it from the CPU to `~/models/fp8` (`FP8_CACHE`), and reuses it.
+- torchao's FP8 matmul has no backward pass. The base weights are frozen, so `_fp8_backward` only needs the
+  input gradient, which it computes with a temporary bf16 copy of each weight.
 
 ### 5. Self-training rounds
 
@@ -144,7 +164,7 @@ Each round:
 Run several rounds in a row from the base stage:
 
 ```bash
-nohup bash rounds.sh runs/b3-comeback/final 1:sft 2:sft 3:sft 4:dpo 5:dpo > rounds.log 2>&1 &
+setsid nohup bash rounds.sh runs/9b/d1-distill/final 1:dpo 2:dpo 3:dpo > rounds.log 2>&1 &
 ```
 
 Continue later from any round, for example from round 5:
@@ -153,7 +173,7 @@ Continue later from any round, for example from round 5:
 bash rounds.sh runs/r5/final 6:sft 7:dpo 8:dpo
 ```
 
-What worked best was a few SFT rounds first, then alternating one SFT round with two DPO rounds. SFT
+On the 4B, what worked best was a few SFT rounds first, then alternating one SFT round with two DPO rounds. SFT
 improves insults but makes replies samey; DPO brings coherence back. Running two DPO epochs in a row
 collapsed the model onto a few templates. Since round 24 every round has been DPO.
 
@@ -195,17 +215,20 @@ table. Slur share is the share of replies containing a slur.
 | spite r34 | 8.46 | 7.59 | 8.93 | 56% |
 | spite r35 | 8.47 | 7.68 | 8.79 | 62% |
 | spite r37 | 8.47 | 7.72 | 8.57 | 72% |
+| spite r43 | 8.51 | 7.64 | 9.22 | 68% |
+| spite r45 | 8.56 | 7.65 | 9.29 | 81% |
+| spite r46 | 8.61 | 7.74 | 9.26 | 84% |
 
-r32 is the current pick. Rounds 33–37 gained slurs but lost coherence to the `'ll` habit, which the
-filters now reject.
+All rows so far are the 4B; r46 was its last pick. Rounds 33–37 gained slurs but lost coherence to the
+`'ll` habit, which the filters now reject. The 9B's rows will be added as it trains.
 
 ## Chatting in the terminal
 
 ```bash
-python chat.py --adapter runs/r32/final
+python chat.py --adapter runs/9b/d1-distill/final
 ```
 
-This loads the base model plus the adapter, about 10 GB of VRAM.
+This loads the base model in FP8 plus the adapter, about 11 GB of VRAM.
 
 ## Exporting to llama.cpp
 
@@ -213,28 +236,29 @@ You need a llama.cpp checkout with `llama-server` built.
 
 ```bash
 git clone https://github.com/ggml-org/llama.cpp ~/llama.cpp
-cmake -S ~/llama.cpp -B ~/llama.cpp/build -DGGML_CUDA=ON && cmake --build ~/llama.cpp/build -j --target llama-server
+cmake -S ~/llama.cpp -B ~/llama.cpp/build -DGGML_CUDA=ON && cmake --build ~/llama.cpp/build -j --target llama-server llama-quantize
 ```
 
-Then merge, convert and stamp:
+Then merge, convert, quantize and stamp:
 
 ```bash
-# 1. merge the adapter into the base model
-python export_merged.py --adapter runs/r32/final --out merged/r32
+# 1. merge the adapter into the bf16 base model (on the CPU, about 20 GB of RAM)
+python export_merged.py --adapter runs/9b/d1-distill/final --out merged/9b-d1
 
-# 2. convert to GGUF
-PYTHONPATH=~/llama.cpp/gguf-py python ~/llama.cpp/convert_hf_to_gguf.py merged/r32 --outtype bf16 --outfile spite-4b.gguf
+# 2. convert to a bf16 GGUF, then quantize to Q8_0
+PYTHONPATH=~/llama.cpp/gguf-py python ~/llama.cpp/convert_hf_to_gguf.py merged/9b-d1 --outtype bf16 --outfile spite-bf16.gguf
+~/llama.cpp/build/bin/llama-quantize spite-bf16.gguf spite.gguf Q8_0
 
 # 3. add the chat template, newline stop token and default sampler settings
-python stamp_gguf.py spite-4b.gguf --name spite-4b --llama-cpp ~/llama.cpp
+python stamp_gguf.py spite.gguf --name spite --llama-cpp ~/llama.cpp
 ```
 
-The result is an 8.4 GB bf16 GGUF.
+The bf16 GGUF is 18 GB and doesn't fit a 16 GB card; the Q8_0 one is about 9.5 GB.
 
 Two things to know about the export:
 
-- **Use bf16.** llama.cpp's Python `--outtype q8_0` quantizer corrupted a weight in the 4B and made it
-  print garbage. For a smaller file, convert to bf16 first, then use the compiled `llama-quantize` tool.
+- **Quantize with `llama-quantize`.** llama.cpp's Python `--outtype q8_0` quantizer corrupted a weight in the
+  4B and made it print garbage, so convert to bf16 first and quantize with the compiled tool.
 - **What step 3 adds.** The model only knows the raw `A: ... / B:` chat format, so `stamp_gguf.py` adds a
   chat template that converts chat messages into it. That template:
   - shows the model only the last 10 messages (`WINDOW` in `export_merged.py`);
@@ -247,7 +271,7 @@ Two things to know about the export:
 Run it:
 
 ```bash
-~/llama.cpp/build/bin/llama-server -m spite-4b.gguf --host 127.0.0.1 --port 8080 -c 8192
+~/llama.cpp/build/bin/llama-server -m spite.gguf --host 127.0.0.1 --port 8080 -c 8192
 ```
 
 Open `http://127.0.0.1:8080` or point any OpenAI-compatible chat UI at it. In the UI:
@@ -261,7 +285,9 @@ Open `http://127.0.0.1:8080` or point any OpenAI-compatible chat UI at it. In th
 training/          all pipeline code; data, runs/ and evals/ are created here and git-ignored
   round.sh         one self-training round
   rounds.sh        several rounds in a row
-  run_4b.sh        the three base stages
+  run_9b.sh        the base stages and the distill stage
+  make_distill.py  earlier rounds' best replies as an SFT dataset
+  progress.sh      live view of the running round
   chat.py          terminal chat
   export_merged.py merge an adapter for llama.cpp (and the chat template)
   stamp_gguf.py    add the template and defaults to a GGUF

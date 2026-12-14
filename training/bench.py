@@ -26,7 +26,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--adapter", type=Path, required=True)
     ap.add_argument("--name", required=True)
-    ap.add_argument("--model", default="unsloth/Qwen3.5-4B-Base")
+    ap.add_argument("--model", default="unsloth/Qwen3.5-9B-Base")
     a = ap.parse_args()
 
     out = B / "replies" / f"{a.name}.jsonl"

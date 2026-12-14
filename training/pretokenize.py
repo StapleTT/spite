@@ -110,7 +110,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", type=Path, default=Path("threads"))
     ap.add_argument("--out", type=Path, default=Path("tokens"))
-    ap.add_argument("--tokenizer", default="unsloth/Qwen3.5-4B-Base")
+    ap.add_argument("--tokenizer", default="unsloth/Qwen3.5-9B-Base")
     ap.add_argument("--workers", type=int, default=16)
     ap.add_argument("--shards", type=int, nargs="*")
     ap.add_argument("--force", action="store_true")

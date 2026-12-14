@@ -58,7 +58,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--adapter", type=Path, required=True)
     ap.add_argument("--name", required=True)
-    ap.add_argument("--model", default="unsloth/Qwen3.5-4B-Base")
+    ap.add_argument("--model", default="unsloth/Qwen3.5-9B-Base")
     ap.add_argument("--prompts", type=Path, default=Path("eval_prompts.jsonl"))
     ap.add_argument("--n", type=int, default=8)
     ap.add_argument("--temperature", type=float, default=0.9)

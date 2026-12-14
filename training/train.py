@@ -25,6 +25,75 @@ LORA_TARGETS = [
     "gate_proj", "up_proj", "down_proj",
 ]
 LORA_REGEX = r".*language_model.*\.(?:" + "|".join(LORA_TARGETS) + ")"
+MODEL = "unsloth/Qwen3.5-9B-Base"  # the 4B version lives on the 4b branch
+# fp8 copy of MODEL: bf16 9B weights alone are 18 GB, fp8 loads in 8.8 GB
+FP8_CACHE = Path(os.environ.get("FP8_CACHE", "~/models/fp8")).expanduser()
+
+
+def use_fp8(model_name: str) -> bool:
+    """MODEL loads in fp8 (FP8=0/1 overrides); smaller models such as the 0.8B scorer stay bf16."""
+    return os.environ.get("FP8", "1" if model_name == MODEL else "0") == "1"
+
+
+def _fp8_backward(model) -> int:
+    """torchao's fp8 linear (_scaled_mm) has no backward. The base weights are frozen, so dX = dY @ W is all
+    autograd needs: do that with a transient bf16 dequant of W. Returns how many linears were wrapped."""
+    import torch
+    import torch.nn.functional as F
+    from torchao.quantization import Float8Tensor
+
+    class FP8Linear(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx, x, w, b):
+            ctx.w = w
+            return F.linear(x, w, b)
+
+        @staticmethod
+        def backward(ctx, g):
+            return g @ ctx.w.dequantize().to(g.dtype), None, None
+
+    n = 0
+    for m in model.modules():
+        if isinstance(m, torch.nn.Linear) and isinstance(m.weight, Float8Tensor):
+            m.forward = (lambda mod: lambda x: FP8Linear.apply(x, mod.weight, mod.bias))(m)
+            n += 1
+    return n
+
+
+def _load_fp8(model_name: str, seq_len: int):
+    """Unsloth fp8 load on a 16 GB card. Works around two gaps in unsloth 2026.9:
+    - its repo-name mapper never returns None for a known model, so load_in_fp8 is silently dropped and the
+      bf16 model spills to CPU: force the on-the-fly fp8 path;
+    - it quantizes and then saves on the GPU, which OOMs: quantize here, save from the CPU into FP8_CACHE,
+      and point tempfile at FP8_CACHE so unsloth finds the copy instead of quantizing again."""
+    import tempfile
+    import torch
+    import unsloth.models.loader as L
+    from unsloth import FastLanguageModel
+
+    cache = FP8_CACHE / (model_name.split("/")[-1] + "-fp8-row")
+    if not cache.is_dir():
+        from transformers import AutoModelForImageTextToText, AutoProcessor, TorchAoConfig
+        from unsloth.models.loader_utils import _get_torchao_fp8_config
+
+        print(f"quantizing {model_name} to fp8 -> {cache}", flush=True)
+        m = AutoModelForImageTextToText.from_pretrained(model_name, dtype="auto", device_map={"": 0},
+                                                        quantization_config=TorchAoConfig(_get_torchao_fp8_config("row")))
+        m.to("cpu")
+        torch.cuda.empty_cache()
+        m.save_pretrained(cache, safe_serialization=False)
+        AutoProcessor.from_pretrained(model_name).save_pretrained(cache)
+        del m
+    mapper, tmp = L.get_model_name, tempfile.tempdir
+    L.get_model_name = lambda *a, **k: None if k.get("load_in_fp8") else mapper(*a, **k)
+    tempfile.tempdir = str(FP8_CACHE)
+    try:
+        model, tok = FastLanguageModel.from_pretrained(model_name, max_seq_length=seq_len, dtype=torch.bfloat16,
+                                                       load_in_4bit=False, load_in_fp8=True)
+    finally:
+        L.get_model_name, tempfile.tempdir = mapper, tmp
+    _fp8_backward(model)
+    return model, tok
 
 
 class Docs:
@@ -149,12 +218,13 @@ def load_model(args, for_training: bool = True):
     if args.unsloth:
         from unsloth import FastLanguageModel
 
-        kw = dict(max_seq_length=args.seq_len, dtype=dtype, load_in_4bit=args.load_4bit)
-        if args.full:
-            kw["full_finetuning"] = True
-        if args.fp8:
-            kw["load_in_fp8"] = True
-        model, tok = FastLanguageModel.from_pretrained(args.model, **kw)
+        if getattr(args, "fp8", False):
+            model, tok = _load_fp8(args.model, args.seq_len)
+        else:
+            kw = dict(max_seq_length=args.seq_len, dtype=dtype, load_in_4bit=args.load_4bit)
+            if args.full:
+                kw["full_finetuning"] = True
+            model, tok = FastLanguageModel.from_pretrained(args.model, **kw)
         tok = getattr(tok, "tokenizer", tok)
         if for_training and not args.full:
             model = FastLanguageModel.get_peft_model(
@@ -201,7 +271,7 @@ def load_adapter(model_name: str, adapter: Path, trainable: bool = False):
     from peft import PeftModel
 
     args = argparse.Namespace(model=model_name, unsloth=True, attn="sdpa", seq_len=4096, load_4bit=False,
-                              full=False, fp8=False, lora_r=8, lora_alpha=8, grad_ckpt=False, seed=0)
+                              full=False, fp8=use_fp8(model_name), lora_r=8, lora_alpha=8, grad_ckpt=False, seed=0)
     model, tok = load_model(args, for_training=False)
     model = PeftModel.from_pretrained(model, str(adapter), is_trainable=trainable)
     if not trainable:
@@ -339,7 +409,7 @@ def ckpt_candidates(out: Path) -> list[Path]:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--model", default="unsloth/Qwen3.5-4B-Base")
+    ap.add_argument("--model", default=MODEL)
     ap.add_argument("--data", type=Path, default=Path("tokens"))
     ap.add_argument("--out", type=Path, default=Path("runs/run1"))
     ap.add_argument("--seq-len", type=int, default=16384, help="tokens per packed row (micro-batch)")
@@ -352,7 +422,7 @@ def main() -> None:
     ap.add_argument("--lora-alpha", type=int, default=0, help="default: = rank")
     ap.add_argument("--full", action="store_true", help="full fine-tune instead of LoRA")
     ap.add_argument("--load-4bit", action="store_true", help="QLoRA (local testing only; hurts Qwen3.5)")
-    ap.add_argument("--fp8", action="store_true", help="Unsloth FP8 frozen base (H100)")
+    ap.add_argument("--fp8", type=int, choices=(0, 1), default=None, help="fp8 frozen base (default: on for MODEL)")
     ap.add_argument("--no-unsloth", dest="unsloth", action="store_false")
     ap.add_argument("--attn", default="sdpa", help="attention impl without Unsloth (sdpa / flash_attention_2)")
     ap.add_argument("--no-grad-ckpt", dest="grad_ckpt", action="store_false")
@@ -374,6 +444,7 @@ def main() -> None:
     ap.add_argument("--init-adapter", type=Path, default=None, help="start from this trained adapter (fresh optimizer)")
     ap.add_argument("--bench", type=int, default=0, help="run N steps, report tokens/s, save nothing")
     args = ap.parse_args()
+    args.fp8 = use_fp8(args.model) if args.fp8 is None else bool(args.fp8)
     if args.freeze_mlp:
         args.freeze_lora = "mlp.*lora_"
 

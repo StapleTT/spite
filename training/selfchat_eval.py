@@ -3,7 +3,7 @@ bot's replies are fed back as context, like a real web-UI chat.
 self_repeat = share of replies (turn 2+) that mostly re-say an earlier reply in the same chat;
 mean_max_overlap = average word Jaccard with the most similar earlier reply.
 
-    python selfchat_eval.py --model unsloth/Qwen3.5-4B-Base --adapter runs/r15/final --name r15
+    python selfchat_eval.py --model unsloth/Qwen3.5-9B-Base --adapter runs/r15/final --name r15
 """
 import argparse
 import json
@@ -21,7 +21,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--adapter", type=Path, required=True)
     ap.add_argument("--name", required=True)
-    ap.add_argument("--model", default="unsloth/Qwen3.5-4B-Base")
+    ap.add_argument("--model", default="unsloth/Qwen3.5-9B-Base")
     ap.add_argument("--chats", type=int, default=24)
     ap.add_argument("--turns", type=int, default=8)
     ap.add_argument("--temperature", type=float, default=0.9)

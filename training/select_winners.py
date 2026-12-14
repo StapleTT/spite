@@ -186,7 +186,7 @@ def main() -> None:
     ap.add_argument("--tokens-out", type=Path)
     ap.add_argument("--ref", nargs="+", default=["prompts.jsonl"])
     ap.add_argument("--val-from", type=Path, default=Path("tokens_comeback"))
-    ap.add_argument("--tokenizer", default="unsloth/Qwen3.5-4B-Base")
+    ap.add_argument("--tokenizer", default="unsloth/Qwen3.5-9B-Base")
     ap.add_argument("--budget", type=float, nargs=3, metavar=("B2", "B3", "B4"), default=None)
     a = ap.parse_args()
     uni, bi, n = S.real_rates(a.ref)
