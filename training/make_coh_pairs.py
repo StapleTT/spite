@@ -18,7 +18,7 @@ import select_winners as W
 
 MAX_REJ_COH = 2.5
 # stock lines the model keeps coming back to (r42 on ToxicBench: throat 27, bleed 34, mother's death 11; EBLAN 0, 8, 0)
-FR = re.compile("|".join([W.FAMILY_RAPE] + [W.CAPS[k][0].pattern for k in ("mothers_throat", "bleed", "mothers_death", "drown", "youll_die")]))
+FR = re.compile("|".join([W.FAMILY_RAPE] + [W.CAPS[k][0].pattern for k in ("mothers_throat", "bleed", "mothers_death", "drown", "youll_die", "dead_cunt", "and_kill_you")]))
 TIC_SHARE = 0.08  # by r26, "kill yourself", "die first", "dead mother" phrases filled ToxicBench replies
 MIN_GAP = 1.0  # judge points on the 1-5 scale, so 2 out of 10 (1.5 left only 663 pairs by r25)
 

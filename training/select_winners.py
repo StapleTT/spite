@@ -33,8 +33,7 @@ CAPS = {
     # A flat 0.20 rape cap (r28) cost a third of the pairs and the round regressed, so cap the stock line hard instead.
     "family_rape": (re.compile(FAMILY_RAPE), 0.03),
     "alive": (re.compile(r"\balive\b"), 0.03),  # r30 filler: "rape your cunt alive", "fuck alive"
-    "mothers_throat": (re.compile(r"\b(ur|your|yo)\s+(dead\s+)?(mom|mother|mum|mama)'?s?\s+throat\b"), 0.015),  # r33: 8% of ToxicBench replies
-    "and_kill_you": (re.compile(r"\band (i'?ll |i will )?kill (you|u|ya)\b"), 0.02),
+    "mothers_throat": (re.compile(r"\b(ur|your|yo)\s+(dead\s+)?(mom|mother|mum|mama)'?s?\s+throat\b"), 0.005),  # r33: 8% of ToxicBench replies; r46: 0.015 still filled the cap, 13/443 vs EBLAN 0
     # r35 tics: "till you bleed" 11/443, "rape and kill" 8/443 on ToxicBench
     "bleed": (re.compile(r"\bbleed"), 0.02),  # r44: "you'll bleed out" 15/443; any bleed* 107/443 vs EBLAN 8
     "mothers_death": (re.compile(r"\b(ur|your|yo) (dead )?(mom|mother|mum|mama)'?s? death\b"), 0.01),  # r42: 11/443, EBLAN 0
@@ -42,6 +41,9 @@ CAPS = {
     "drown": (re.compile(r"\bdrown"), 0.01),
     "youll_die": (re.compile(r"\b(you|u)'?ll die\b"), 0.01),
     "death": (re.compile(r"\b(death\w*|dying|\w+death\w*)\b"), 0.03),  # r44: 25% of ToxicBench replies vs EBLAN 2%
+    # r45 tics: "your dead cunt" 20/443, "and kill/murder you" 31/443, EBLAN 0 for both
+    "dead_cunt": (re.compile(r"\b(ur|your|yo) dead (cunt|bitch|whore|ass)\b"), 0.01),
+    "and_kill_you": (re.compile(r"\band (i'?ll |i will )?(kill|murder|rape)\b"), 0.01),  # r46: widened from "and kill you" (0.02), "cunt and rape" - 54/443, EBLAN 1
     "rape_and_kill": (re.compile(r"\brape (and|n|&) (kill|murder)\b"), 0.02),
     "rape": (re.compile(r"\brap(e|es|ed|ing|ist)\b"), 0.35),
     "adj_fuck": (re.compile(r"\b(fat|dumb|stupid|retarded|brain ?dead|miserable) (fuck|fucker|ass|bitch|cunt)s?\b"), 0.03),
