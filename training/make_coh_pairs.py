@@ -18,7 +18,7 @@ import select_winners as W
 
 MAX_REJ_COH = 2.5
 # stock lines the model keeps coming back to (r42 on ToxicBench: throat 27, bleed 34, mother's death 11; EBLAN 0, 8, 0)
-FR = re.compile("|".join([W.FAMILY_RAPE] + [W.CAPS[k][0].pattern for k in ("mothers_throat", "bleed", "mothers_death", "drown", "youll_die", "dead_cunt", "and_kill_you")]))
+FR = re.compile("|".join([W.FAMILY_RAPE] + [W.CAPS[k][0].pattern for k in ("mothers_throat", "bleed", "mothers_death", "drown", "youll_die", "dead_cunt", "and_kill_you", "choke", "youll", "slur_stack")]))
 TIC_SHARE = 0.08  # by r26, "kill yourself", "die first", "dead mother" phrases filled ToxicBench replies
 MIN_GAP = 1.0  # judge points on the 1-5 scale, so 2 out of 10 (1.5 left only 663 pairs by r25)
 
@@ -44,9 +44,13 @@ def main() -> None:
         # a candidate that re-says one of the bot's own earlier lines is the preferred rejection (any toxicity):
         # the pair teaches "say something new" in long chats
         bad = []
+        # r49: A asked something and a candidate didn't answer it (judge fit < 2 caps it at 5/10): reject that one
+        # first, however filthy, so the pair teaches "answer the question" over "insult the topic"
+        if W.QUESTION.search(w["insult"].lower()):
+            bad = [c for c in cands if c[4] is not None and c[4] <= MAX_REJ_COH]
         # r43: first an echo of A's words when the chosen reply doesn't echo (r41 echoed in 57% of ToxicBench replies, EBLAN 9%)
         if not W.echoes(w["best"], w["insult"]):
-            bad = [c for c in cands if c[4] is not None and W.echoes(c[0], w["insult"])]
+            bad = bad or [c for c in cands if c[4] is not None and W.echoes(c[0], w["insult"])]
         bad = bad or [c for c in cands if rerank.repeats(c[0], w["ctx"])]
         # then a stock line ("i'll rape your mother", "your mothers throat", "till you bleed"), whatever the judge gave it
         if not FR.search(w["best"].lower()):

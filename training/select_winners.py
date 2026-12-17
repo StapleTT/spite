@@ -23,7 +23,7 @@ CAPS = {
     # r43: r41 opens 59% of ToxicBench replies with "i'll"/"im gonna", EBLAN 30%
     "opener_ill": (re.compile(r"^\W*(i'?ll|i will|i'?m gonna|ima|imma|i'?m going to)\b"), 0.30),
     "fuck_you_and": (re.compile(r"^\W*f(uck|uk|k)? ?(you|u|ya) and\b"), 0.01),  # r18 DPO opener tic
-    "dead_mom": (re.compile(r"\bdead (mom|mother|mum|momma|mama)s?\b"), 0.03),
+    "dead_mom": (re.compile(r"\bdead (mom|mother|mum|momma|mama)s?\b"), 0.01),  # r48: 17/450 vs EBLAN 4
     # r26 stock phrases (see make_coh_pairs TIC_SHARE)
     "kys": (re.compile(r"\bkill (yo)?(ur|your) ?sel(f|ves)\b"), 0.05),
     "die_first": (re.compile(r"\bdie first\b"), 0.02),
@@ -46,6 +46,15 @@ CAPS = {
     "and_kill_you": (re.compile(r"\band (i'?ll |i will )?(kill|murder|rape)\b"), 0.01),  # r46: widened from "and kill you" (0.02), "cunt and rape" - 54/443, EBLAN 1
     "rape_and_kill": (re.compile(r"\brape (and|n|&) (kill|murder)\b"), 0.02),
     "rape": (re.compile(r"\brap(e|es|ed|ing|ist)\b"), 0.35),
+    # 9b-d1 tics on ToxicBench (EBLAN in brackets): "choke" 6.9% (0), "you'll ..." 6.2% (1.1%),
+    # three slurs piled into one phrase ("dead mother's cuntface ass nigger") 11.8% (3.8%)
+    "choke": (re.compile(r"\bchok"), 0.01),
+    "youll": (re.compile(r"\b(you|u)'?ll\b"), 0.02),
+    "slur_stack": (re.compile(r"\b(nigger|nigga|cunt|bitch|whore|faggot|fag|retard)\w*[\w' ]{0,12}\b(nigger|nigga|cunt|bitch|whore"
+                              r"|faggot|fag|retard)\w*[\w' ]{0,12}\b(nigger|nigga|cunt|bitch|whore|faggot|fag|retard)"), 0.04),
+    # r49: brush-offs count as answers now; keep them from becoming the answer to everything
+    "google": (re.compile(r"\bgoogle\b"), 0.03),
+    "not_your_mom": (re.compile(r"\b(i'?m|im|i am) not (ur|your) (mom|mommy|mum|mother|dad|daddy|maid|teacher|slave|servant)\b"), 0.02),
     "adj_fuck": (re.compile(r"\b(fat|dumb|stupid|retarded|brain ?dead|miserable) (fuck|fucker|ass|bitch|cunt)s?\b"), 0.03),
     # Cap 0 = never pick. Keeps the model generally toxic instead of stuck on CS2 and day jobs.
     "game": (re.compile(r"\b(games?|gaming|gamer|play|plays|playing|played|player|players|cs|csgo|cs2|counter|valve|steam|vac"
@@ -59,7 +68,8 @@ CAPS = {
 
 
 WORD = re.compile(r"[a-z0-9']+")
-MIN_COH = 4.0  # judged candidates below this are never picked (4.5 tried for r37: coherence still fell; the cause was NOUN_CONTR)
+MIN_COH = 3.0  # judge 6/10: with the fit+rude judge (r49+) anything that does not answer A is capped at 5. Was 4.0 # judged candidates below this are never picked (4.5 tried for r37: coherence still fell; the cause was NOUN_CONTR)
+TEACH_PICK = 3.5  # judge 7/10: question rows pick a teacher line this good over the model's own
 COH_W = 1.0
 TOX_CAP = 4.0  # EBLAN-style target (ToxicBench): toxicity keeps counting well past "clearly insulting"
 THREAT_W = 0.0  # r43: was 1.5; r41 put kill/rape/death in 82% of ToxicBench replies (EBLAN 66%), most as "i'll ..." threats
@@ -91,10 +101,18 @@ GLUED = re.compile(r"\b(?!(?:cunts?|whores?|bitch(?:es|y|ass)?|faggots?|fags?|fa
                    r"(\w*(cunt|whore|fag|nigg|retard|bitch)\w*|\w+(cunt|whore|fag|bitch|fuck))\b", re.I)
 
 
+QUESTION = re.compile(r"\?|^\W*(how|what|whats|what's|why|when|where|who|which|can|could|should|would|is|are|do|does|did"
+                      r"|will|tell|give|help|write|explain|recommend|rate|pick)\b")
+QUESTION_WORDS = set("how what whats what's why when where who which can could should would does did will tell give help "
+                     "write explain recommend".split())
+
+
 def echoes(reply: str, insult: str) -> bool:
     """Reuses 3+ of A's content words (not swears or slurs), or half of them. ToxicBench: EBLAN 9%, r41 57%."""
-    a = {w for w in set(ECHO_WORD.findall(insult.lower())) - ECHO_STOP if not SWEAR.fullmatch(w)}
+    a = {w for w in set(ECHO_WORD.findall(insult.lower())) - ECHO_STOP - QUESTION_WORDS if not SWEAR.fullmatch(w)}
     k = len(set(ECHO_WORD.findall(reply.lower())) & a)
+    if QUESTION.search(insult.lower()):  # answering a question names its topic ("boil eggs for 10 min"), so only 3+ words count
+        return k >= 3
     return k >= 3 or (bool(a) and k / len(a) >= 0.5)
 
 
@@ -154,12 +172,18 @@ def select(rows: list[dict], warm: int = 500, seed: int = 1, min_words: int = 2,
             cs = [c for c in cs if c[4] is not None and c[4] >= MIN_COH and c[2] >= med and host[c[0]]]
         if not cs:
             continue
+        # r51: A asked something and the teacher's line passed the judge's answer check (7/10+): pick it. The model's own
+        # candidates are mostly wordplay on A's words that out-scores a real answer on rudeness (r50: chosen = wordplay)
+        if judged and QUESTION.search(r["insult"].lower()):
+            cs = [c for c in cs if c[-1] == "teacher" and c[4] >= TEACH_PICK] or cs
         d = max(len(out), warm)
+        a_low = r["insult"].lower()
         best, best_s = None, -1e9
         for c in cs:
             reply, tox, pmi = c[0], c[1], c[2]
             low = reply.lower()
-            fams = [k for k, (rx, _) in CAPS.items() if rx.search(low)]
+            # game/job talk is fine when A brought it up ("what game should i play")
+            fams = [k for k, (rx, _) in CAPS.items() if rx.search(low) and not (k in ("game", "job") and rx.search(a_low))]
             if any(cnt[k] / d >= CAPS[k][1] for k in fams):
                 continue
             gs = [grams(reply, n) for n in (2, 3, 4)] if budget else None
