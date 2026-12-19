@@ -26,18 +26,28 @@ def steps(n: int) -> list[tuple[str, Path]]:
 
 
 def sft_steps(n: int) -> list[tuple[str, Path]]:
-    """sft_round.sh order. The teacher file may come from an earlier round (TEACH=...), then it shows as done."""
-    return [("teacher 35B", Path(f"teach_r{n}.jsonl")), ("build data", Path(f"tokens_r{n}.jsonl")),
+    """sft_round.sh order. The teacher file may come from an earlier round (TEACH=...), then it shows as done.
+    followup_round.sh adds its own steps first; its merge step writes teach_rN."""
+    fu = [("model openers", Path(f"followups_b1_r{n}.jsonl")), ("gate openers", Path(f"followups_ok_r{n}.jsonl")),
+          ("35B follow-ups", Path(f"followups_r{n}.jsonl")),
+          ("teacher 35B", Path(f"teach_fu_r{n}.jsonl")), ("merge teacher", Path(f"teach_r{n}.jsonl"))] \
+        if Path(f"followups_b1_r{n}.jsonl").exists() or Path(f"followups_r{n}.jsonl").exists() else \
+        [("teacher 35B", Path(f"teach_r{n}.jsonl"))]
+    return fu + [ ("build data", Path(f"tokens_r{n}.jsonl")),
             ("SFT train", Path(f"runs/r{n}/final")), ("eval general", Path(f"evals/r{n}.json")),
             ("eval questions", Path(f"evals/r{n}-qa.json")), ("eval math", Path(f"evals/r{n}-math.json")),
+            ("eval follow-ups", Path(f"evals/r{n}-fu.json")),
             ("eval self-chat", Path(f"evals/r{n}.selfchat.json")),
             ("ToxicBench", Path(f"../benchmark/replies/spite-r{n}.jsonl"))]
 
 
 # typical step lengths (s) for supervised rounds, from r52/r53; train scales with data, eval math is a guess
-SFT_TYPICAL = {"teacher 35B": 7 * 3600, "build data": 120, "SFT train": 400, "eval general": 640,
+SFT_TYPICAL = {"model openers": 300, "35B follow-ups": 900, "merge teacher": 30, "gate openers": 2700, "eval follow-ups": 330, "teacher 35B": 7 * 3600, "build data": 120, "SFT train": 400, "eval general": 640,
                "eval questions": 1040, "eval math": 500, "eval self-chat": 330, "ToxicBench": 750}
 TEACH_REQ = 8000 * 2 + 3500  # teach_sft: one write + one grade request per prompt, a verify call per question
+# judge requests since the server started (r57 sizes): gate 5000 openers + ~1150 reused, 35B writes 65% of ~2500
+# follow-ups, then write + grade + sense per follow-up
+FU_REQ = {"gate openers": 6200, "35B follow-ups": 6200 + 1600, "teacher 35B": 6200 + 1600 + 3 * 2500}
 
 
 def fmt(s: float | None) -> str:
@@ -129,12 +139,12 @@ def results(n: int, prev: int) -> Table:
 
 def render(n: int) -> Group:
     procs = running()
-    sft = any(f"sft_round.sh {n} " in p for p in procs) or Path(f"tokens_r{n}.jsonl").exists() \
+    sft = any(f"sft_round.sh {n} " in p or f"followup_round.sh {n} " in p for p in procs) or Path(f"tokens_r{n}.jsonl").exists() \
         or Path(f"teach_r{n}.jsonl").exists()
     st = sft_steps(n) if sft else steps(n)
     prev = n - 1
     prev_done = [p.stat().st_mtime if p.exists() else None for _, p in steps(prev)]
-    log = next(iter(sorted(Path().glob(f"logs_rounds{n}*.txt")) + sorted(Path().glob(f"logs_r{n}.txt"))), None)
+    log = next(iter(sorted(Path().glob(f"logs_rounds{n}*.txt")) + sorted(Path().glob(f"logs_r{n}.txt")) + sorted(Path().glob(f"logs_r{n}.log"))), None)
     lines = log_lines(log) if log else []
     alive = any(f"round.sh {n} " in p or f" {n}:" in p for p in procs)
     now = time.time()
@@ -157,9 +167,11 @@ def render(n: int) -> Group:
             tab.add_row("[green]✔", label, ProgressBar(total=1, completed=1, complete_style="green"), "",
                         fmt(done_t[i] - t0) if t0 else "")
             continue
-        typical = (prev_done[i] - prev_done[i - 1]) if i and prev_done[i] and prev_done[i - 1] else None
+        typical = (prev_done[i] - prev_done[i - 1]) if 0 < i < len(prev_done) and prev_done[i] and prev_done[i - 1] else None
         if sft:
             typical = SFT_TYPICAL[label]
+            if label == "teacher 35B" and st[0][0] == "model openers":
+                typical = 2.5 * 3600  # 3000 follow-up prompts, from pilot 6
         elif typical is not None and not (0 < typical < (4 * 3600 if i in (1, 2) else 3600)):
             typical = None  # a step rerun by hand later (r48's question eval) says nothing about its length
         if i != cur:
@@ -174,9 +186,10 @@ def render(n: int) -> Group:
                                                       for l in reversed(lines) if "generated" in l), None)):
             done, tot, el = map(int, m.groups())
             eta = el / max(done, 1) * (tot - done)
-        elif label.startswith("teacher"):
+        elif label in ("teacher 35B", "35B follow-ups", "gate openers"):
             done, rate = judge_requests()
-            tot = TEACH_REQ
+            fu = st[0][0] == "model openers"
+            tot = FU_REQ[label] if fu else TEACH_REQ
             eta = (tot - done) / rate if rate else None
             detail = f"{rate * 60:.0f} req/min (≈ total)" if rate else "loading"
         elif label == "SFT train" and t0 and (m := next((re.search(r"\] step (\d+)/(\d+) ", l)
@@ -235,8 +248,8 @@ def render(n: int) -> Group:
 
 def main() -> None:
     n = int(sys.argv[1]) if len(sys.argv) > 1 else max(
-        int(m[1]) for p in [*Path().glob("prompts_r*.jsonl"), *Path().glob("logs_rounds*.txt")]
-        if (m := re.match(r"(?:prompts_r|logs_rounds)(\d+)\.(?:jsonl|txt)", p.name)))
+        int(m[1]) for p in [*Path().glob("prompts_r*.jsonl"), *Path().glob("logs_r*")]
+        if (m := re.match(r"(?:prompts_r|logs_rounds|logs_r)(\d+)\.(?:jsonl|txt|log)", p.name)))
     with Live(render(n), refresh_per_second=1, screen=True) as live:
         while True:
             time.sleep(5)

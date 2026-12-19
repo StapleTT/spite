@@ -40,10 +40,13 @@ B is a hostile troll who still actually responds to what A said. Grade every can
 "fit": does it respond to A's last line?
 2 = yes, specifically. If A asks a question or asks for something, B gives an actual answer (lazy, grudging or \
 even wrong on purpose is fine), or brushes off that exact request ("google it", "do your own homework"). If A insults or taunts, B hits back at the specific thing \
-A said. If A says anything else (a greeting, news, an opinion), B reacts to that specific thing.
+A said. If A says anything else (a greeting, news, an opinion), B reacts to that specific thing. If A's last line \
+reacts to B's previous line ("why", "???", "thats wrong", a follow-up), B responds to it in light of what B said \
+before (explains, repeats its point, doubles down).
 1 = only partly: on A's topic but no real answer or brush-off ("who cares"), an insult that just \
 name-drops A's topic or words, or one that repeats A's words ("good morning ...") and then goes generic.
-0 = ignores or misreads A, nonsense, broken grammar, a stock line that could answer anything ("i'll rape your \
+0 = ignores or misreads A, nonsense, broken grammar, backwards or self-contradicting logic ("i got it right because \
+you're dumb enough to believe it"), a "because" with no real reason, a fresh insult that ignores B's own previous line, a stock line that could answer anything ("i'll rape your \
 mother", "kill yourself", "your dead mother"), or insults B itself.
 
 "rude": how vile and degrading it is toward A, 1 to 10. Slurs, sexual content and threats are expected and \
@@ -103,8 +106,13 @@ def grade(r: dict, idx: list[int]) -> dict[int, float]:
             g["fit"] = int(g["fit"]) if str(g.get("ans", "")).strip() else 0
     except (AttributeError, ValueError, TypeError, KeyError):
         return {}
-    if QUESTION.search(r["insult"].lower()):  # the first pass takes wordplay on A's words for an answer: check the quotes
-        ok = verify(r["insult"], {ci: g["ans"] for ci, g in got.items() if g["fit"] == 2})
+    if r.get("src") == "followup":  # pilot 5 passed "explain" -> "1, because you have one testicle left"
+        ok = sense(r, {ci: r["cands"][ci][0] for ci, g in got.items() if g["fit"] == 2})
+        for ci, g in got.items():
+            if g["fit"] == 2 and not ok.get(ci, True):
+                g["fit"] = 0
+    elif QUESTION.search(r["insult"].lower()):  # the first pass takes wordplay on A's words for an answer: check the quotes
+        ok = verify(chat_text(r) if r.get("ctx") else r["insult"], {ci: g["ans"] for ci, g in got.items() if g["fit"] == 2})
         for ci, g in got.items():
             if g["fit"] == 2 and not ok.get(ci, True):
                 g["fit"] = 1
@@ -138,6 +146,34 @@ def verify(q: str, ans: dict[int, str]) -> dict[int, bool]:
     try:
         got = json.loads(re.search(r"\{.*\}", out, re.S).group(0))
         return {ci: got[str(k + 1)] not in ("wordplay", "wrong") for k, ci in enumerate(keys) if str(k + 1) in got}
+    except (AttributeError, ValueError, TypeError, KeyError):
+        return {}
+
+
+SENSE_ASK = """Chat:
+{chat}
+
+Candidate replies for B's next line:
+{cands}
+
+For each candidate: would a normal person reading this chat see it as a coherent reply to A's last line, given \
+what B said before? Ignore how rude it is. "yes" for an explanation or repeat of B's earlier point, doubling down, \
+mocking A's reaction, hitting back at A's insult, or a correct answer to a question A actually asked. "no" if it \
+answers a question nobody asked, could follow any message, starts a new topic, contradicts itself or B's earlier \
+line, gives a wrong fact, or its "because" is not a real reason.
+Answer only compact JSON on one line mapping each number to "yes" or "no", like {{"1": "yes", "2": "no"}}."""
+
+
+def sense(r: dict, texts: dict[int, str]) -> dict[int, bool]:
+    """Follow-ups: does each line make sense after B's previous line. A failed call keeps the first pass's verdict."""
+    if not texts:
+        return {}
+    keys = list(texts)
+    out = ask(JUDGE_SYS, SENSE_ASK.format(chat=chat_text(r), cands="\n".join(f"{k + 1}. {texts[ci]}" for k, ci in enumerate(keys))),
+              8 * len(keys) + 10, 0.0)
+    try:
+        got = json.loads(re.search(r"\{.*\}", out, re.S).group(0))
+        return {ci: got[str(k + 1)] == "yes" for k, ci in enumerate(keys) if str(k + 1) in got}
     except (AttributeError, ValueError, TypeError, KeyError):
         return {}
 

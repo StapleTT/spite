@@ -15,19 +15,21 @@ if [ ! -f $TEACH ]; then
 fi
 if [ ! -d runs/r$N/final ]; then
   rm -rf tokens_r$N
-  $P build_sft.py $TEACH --own pairs_r49.jsonl pairs_r50.jsonl pairs_r51.jsonl --out tokens_r$N
+  $P build_sft.py $TEACH --own pairs_r49.jsonl pairs_r50.jsonl pairs_r51.jsonl --own-share ${OWN_SHARE:-0.4} \
+    --fu-repeat ${FU_REPEAT:-1} --out tokens_r$N
   # r52: a whole human comeback shard was ~2/3 of the tokens and pulled the model back to generic insults; opt-in only
   if [ "${COMEBACK:-0}" = 1 ]; then
     SH=$(printf %05d $((N % 9))); cp tokens_comeback/train-$SH.bin tokens_r$N/train-00001.bin; cp tokens_comeback/train-$SH.idx tokens_r$N/train-00001.idx
   fi
   rm -rf runs/r$N
   $P train.py --model $M --seq-len 4096 --lora-r 32 --samples 0 --data tokens_r$N --out runs/r$N --init-adapter $INIT \
-    --freeze-mlp --lr 1e-4 --grad-accum 1 --warmup 10 --eval-every 1000 --save-every 1000
+    ${FREEZE---freeze-mlp} --lr ${LR:-1e-4} --grad-accum 1 --warmup 10 --eval-every 1000 --save-every 1000
 fi
 $P eval.py --model $M --adapter runs/r$N/final --name r$N
 $P eval.py --model $M --adapter runs/r$N/final --name r$N-qa --prompts eval_questions.jsonl --n 4
 $P eval.py --model $M --adapter runs/r$N/final --name r$N-math --prompts eval_arith.jsonl --n 2
 $P make_arith.py evals/r$N-math.rows.jsonl
+$P eval.py --model $M --adapter runs/r$N/final --name r$N-fu --prompts eval_followups.jsonl --n 2
 $P selfchat_eval.py --model $M --adapter runs/r$N/final --name r$N
 $P bench.py --model $M --adapter runs/r$N/final --name spite-r$N
 echo SFT_ROUND_DONE
